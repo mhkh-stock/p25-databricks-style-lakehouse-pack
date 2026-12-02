@@ -412,6 +412,12 @@ def main():
           "Delta" in mapping and "Databricks-only" in mapping)
     check("mapping.md covers bronze, silver and gold",
           all(s in mapping for s in ["bronze", "silver", "gold"]))
+    # The count claim in the docs must stay exact: this check itself is
+    # the last one, so len(CHECKS) + 1 is the final total it verifies.
+    total_now = len(CHECKS) + 1
+    check(f"README and PACKAGE-NOTE state the exact check total ({total_now} checks)",
+          f"{total_now} checks" in readme
+          and f"{total_now} automated checks" in pkg)
 
     # ---------- summary ----------
     passed = sum(1 for _, ok, _ in CHECKS if ok)

@@ -116,7 +116,7 @@ about the real market.
 | `src/run_tests.py` | Runs all 16 tests, prints PASS/FAIL per test + summary |
 | `src/build_workbook.py` | Builds the workbook: 6 sheets, live formulas |
 | `src/build_report.py` | Builds the 2-page handover PDF + `dq_report.md` |
-| `src/checks.py` | Verification suite — 100+ checks, all passing (incl. LibreOffice recalc) |
+| `src/checks.py` | Verification suite — 224 checks, all passing (incl. LibreOffice recalc) |
 | `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1` (Python 3.12) |
 
 ## How it fits together
@@ -133,7 +133,7 @@ Client CSVs (sales, purchases, products) ──▶ bronze_* tables ──▶ sil
                                                         ▼
                      src/build_workbook.py ──▶ lakehouse_health_SAMPLE.xlsx
                      src/build_report.py   ──▶ lakehouse_handover_SAMPLE.pdf
-                        ▲ src/checks.py verifies all of it (100+ checks)
+                        ▲ src/checks.py verifies all of it (224 checks)
 ```
 
 ## Headline numbers (SAMPLE — Ravi Traders, 6 months)
@@ -237,12 +237,13 @@ exactly, with zero error values.
 ## Reproduce it (2 minutes)
 
 ```bash
+pip install -r requirements.txt  # install the pinned dependencies first
 python3 src/generate_data.py    # rebuild the SAMPLE files (seed 20261121)
 python3 src/build_lakehouse.py  # bronze → silver → gold → data/processed/lakehouse.db
 python3 src/run_tests.py        # 16 tests — expect 16/16 passing
 python3 src/build_workbook.py   # outputs/lakehouse_health_SAMPLE.xlsx
 python3 src/build_report.py     # outputs/lakehouse_handover_SAMPLE.pdf (2 pages) + dq_report.md
-python3 src/checks.py           # 100+ checks — expect all passing
+python3 src/checks.py           # 224 checks — expect all passing
 ```
 
 On a real client file, replace the three CSVs in `data/raw/` with the

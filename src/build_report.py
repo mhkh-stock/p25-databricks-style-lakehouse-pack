@@ -271,12 +271,13 @@ def build_pdf(d):
         f"and 6th by sales.", BODY))
     story.append(Paragraph("Reproduce it (2 minutes)", H2))
     story.append(Paragraph(
-        "<font face='Courier' size='8'>python3 src/generate_data.py<br/>"
+        "<font face='Courier' size='8'>pip install -r requirements.txt<br/>"
+        "python3 src/generate_data.py<br/>"
         "python3 src/build_lakehouse.py<br/>"
         "python3 src/run_tests.py&nbsp;&nbsp;&nbsp;&nbsp;# 16 tests — expect 16/16 passing<br/>"
         "python3 src/build_workbook.py<br/>"
         "python3 src/build_report.py<br/>"
-        "python3 src/checks.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;# 100+ checks — expect all passing</font>",
+        "python3 src/checks.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;# 224 checks — expect all passing</font>",
         BODY))
     story.append(Paragraph(
         "Ravi Traders is a fictional wholesaler; the three source CSVs are "

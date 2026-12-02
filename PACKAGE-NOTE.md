@@ -50,8 +50,8 @@ PKR 16,155,060 clean sales gross, PKR 1,525,120 gross profit at
 9.44% margin, PKR 18,490,710 purchase spend, PKR 3,871,920
 inventory value, 207 orders across 22 shops, 8 planted defects
 found exactly (2 duplicates, 3 qty ≤ 0, 2 unknown products,
-1 wrong total), 16/16 data-quality tests passing, 100+ automated
-checks passing including a LibreOffice recalculation of the
+1 wrong total), 16/16 data-quality tests passing, 224 automated checks
+passing including a LibreOffice recalculation of the
 workbook with zero error values and a verified 2-page handover
 PDF, biggest category Cooking Oil & Ghee at PKR 3,255,740, biggest
 supplier Al-Haq Oil & Ghee at PKR 3,951,360 (21.37% of spend), and
