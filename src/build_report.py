@@ -14,6 +14,7 @@ Usage:  python3 src/build_report.py
 """
 import csv
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -59,6 +60,11 @@ def pkr(n):
 
 def pct(x):
     return f"{x:.2f}%"
+
+
+def ordinal(n):
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
 
 
 def table_style(header=True):
@@ -133,6 +139,15 @@ def collect(conn):
     d["best_margin_cat"] = max(d["cats"], key=lambda r: r[5])
     d["thin_margin_cat"] = min(d["cats"], key=lambda r: r[5])
     d["top_sup"] = d["sups"][0]
+    d["products"] = conn.execute("SELECT COUNT(*) FROM mart_inventory").fetchone()[0]
+    d["inv_ok"] = conn.execute(
+        "SELECT COUNT(*) FROM mart_inventory WHERE stock_status = 'OK'").fetchone()[0]
+    d["days"], d["first_day"], d["last_day"] = conn.execute(
+        "SELECT COUNT(*), MIN(date_key), MAX(date_key) FROM dim_date").fetchone()
+    # Sales rank (1 = biggest) and the two best-margin categories,
+    # computed so the recommendations follow the data, not the sample.
+    d["cat_rank"] = {c[0]: i + 1 for i, c in enumerate(d["cats"])}
+    d["top_margin_cats"] = sorted(d["cats"], key=lambda r: r[5], reverse=True)[:2]
     return d
 
 
@@ -158,7 +173,8 @@ def defect_lines():
     return dups, bad_qty, unknown, bad_total
 
 
-def build_pdf(d):
+def build_pdf(d, tests, defects):
+    dups, bad_qty, unknown, bad_total = defects
     doc = SimpleDocTemplate(str(PDF), pagesize=A4,
                             leftMargin=16 * mm, rightMargin=16 * mm,
                             topMargin=14 * mm, bottomMargin=14 * mm,
@@ -175,8 +191,10 @@ def build_pdf(d):
         "Databricks-style &mdash; where is my money, what is sitting in stock, "
         "and who do I depend on?&rdquo; This delivery answers it with a "
         "medallion lakehouse: bronze (raw as received), silver (cleaned) and "
-        "gold (star schema + marts), 16 data-quality tests that all pass, and "
-        "a health workbook whose totals are live formulas.", BODY))
+        f"gold (star schema + marts), {tests['total']} data-quality tests"
+        + (" that all pass" if tests["passed"] == tests["total"]
+           else f" ({tests['passed']}/{tests['total']} passing)")
+        + ", and a health workbook whose totals are live formulas.", BODY))
     story.append(Paragraph("Headline numbers (SAMPLE)", H2))
     head = [
         ["Clean sale lines", f"{d['lines']:,}", "Orders", f"{d['orders']:,}"],
@@ -186,7 +204,7 @@ def build_pdf(d):
         ["Inventory value (at cost)", pkr(d["inv_value"]),
          "Stock on hand", f"{d['inv_units']:,} units"],
         ["Raw sale lines rejected", f"{d['rejected']} of {d['raw_lines']:,}",
-         "DQ tests", "16/16 passing"],
+         "DQ tests", f"{tests['passed']}/{tests['total']} passing"],
     ]
     t = Table([[Paragraph(f"<b>{a}</b>", CELL), Paragraph(b, CELLR),
                 Paragraph(f"<b>{c}</b>", CELL), Paragraph(e, CELLR)]
@@ -204,11 +222,18 @@ def build_pdf(d):
         rows, [52 * mm, 18 * mm, 20 * mm, 32 * mm, 32 * mm, 24 * mm],
         total_row=True))
     story.append(Paragraph("What the numbers say", H2))
+    if d["best_cat"][0] == d["thin_margin_cat"][0]:
+        biggest = (f"but its margin is the thinnest "
+                   f"({pct(d['best_cat'][5])}) — the category that earns the "
+                   f"most also earns the least per rupee. ")
+    else:
+        biggest = (f"at a {pct(d['best_cat'][5])} margin; the thinnest "
+                   f"margin is <b>{d['thin_margin_cat'][0]}</b> "
+                   f"({pct(d['thin_margin_cat'][5])}). ")
     story.append(Paragraph(
         f"1. <b>{d['best_cat'][0]}</b> is the biggest category at "
-        f"{pkr(d['best_cat'][3])}, but its margin is the thinnest "
-        f"({pct(d['best_cat'][5])}) — the category that earns the most also "
-        f"earns the least per rupee. <b>{d['best_margin_cat'][0]}</b> earns "
+        f"{pkr(d['best_cat'][3])}, " + biggest
+        + f"<b>{d['best_margin_cat'][0]}</b> earns "
         f"the best margin ({pct(d['best_margin_cat'][5])}) on much smaller "
         f"sales. 2. <b>{d['top_sup'][0]}</b> takes {pct(d['top_sup'][3])} of "
         f"all purchase spend — the dependency to watch. 3. Best month "
@@ -232,11 +257,25 @@ def build_pdf(d):
         ["Supplier", "PO lines", "Total spend", "Share %"],
         rows, [78 * mm, 26 * mm, 42 * mm, 32 * mm], total_row=True))
     story.append(Paragraph("Defects found and fixed", H2))
+    parts = []
+    if dups:
+        parts.append(f"{len(dups)} exact duplicates")
+    if bad_qty:
+        parts.append(f"{len(bad_qty)} with qty &le; 0")
+    if unknown:
+        codes = ", ".join(sorted({r["product_code"] for _, r in unknown}))
+        parts.append(f"{len(unknown)} with unknown product codes ({codes})")
+    if bad_total:
+        deltas = ", ".join(
+            f"{pkr(abs(int(r['line_total_pkr']) - int(r['qty']) * int(r['unit_price_pkr'])))} "
+            + ("too high" if int(r["line_total_pkr"]) > int(r["qty"]) * int(r["unit_price_pkr"])
+               else "too low")
+            for _, r in bad_total)
+        parts.append(f"{len(bad_total)} with a wrong line total ({deltas})")
+    breakdown = (": " + ", ".join(parts)) if parts else " — no defects found"
     story.append(Paragraph(
         f"The silver layer rejected <b>{d['rejected']} of {d['raw_lines']:,}</b> "
-        f"raw sale lines: 2 exact duplicates, 3 with qty &le; 0, 2 with "
-        f"unknown product codes (PRD-997, PRD-998), 1 with a wrong line total "
-        f"(PKR 750 too high). Raw gross {pkr(d['raw_gross'])} minus rejected "
+        f"raw sale lines{breakdown}. Raw gross {pkr(d['raw_gross'])} minus rejected "
         f"{pkr(d['raw_gross'] - d['gross'])} = clean gross {pkr(d['gross'])}, "
         f"exactly what the gold fact table holds. The raw file is untouched; "
         f"every rejected line is listed with its file line number in "
@@ -258,17 +297,24 @@ def build_pdf(d):
         "per-PO unit cost. dim_product is SCD Type 1 (one row per product, "
         "no price history).", BODY))
     story.append(Paragraph("Three recommendations", H2))
+    wrong_pct = 100.0 * d["rejected"] / d["raw_lines"] if d["raw_lines"] else 0.0
+    thin_clause = (", thinnest-margin" if d["best_cat"][0] == d["thin_margin_cat"][0]
+                   else f" (margin {pct(d['best_cat'][5])})")
+    top2 = d["top_margin_cats"]
     story.append(Paragraph(
-        "1. Fix the sales entry first: 8 of 520 lines (1.5%) are wrong. Give "
+        f"1. Fix the sales entry first: {d['rejected']} of {d['raw_lines']:,} "
+        f"lines ({wrong_pct:.1f}%) are wrong. Give "
         "whoever types the sales a product list to pick from and let the "
-        "sheet compute the line total — that alone removes 3 of the 4 defect "
-        "types. 2. Line up a second oil supplier: "
+        "sheet compute the line total — that alone removes the "
+        "unknown-product and wrong-total defect types. "
+        f"2. Line up a second supplier for {d['best_cat'][0]}: "
         f"{d['top_sup'][0]} is {pct(d['top_sup'][3])} of spend and "
-        f"{d['best_cat'][0]} is the biggest, thinnest-margin category. "
+        f"{d['best_cat'][0]} is the biggest{thin_clause} category. "
         "3. Push the high-margin categories: "
-        f"{d['best_margin_cat'][0]} ({pct(d['best_margin_cat'][5])}) and "
-        f"Dry Fruits &amp; Nuts earn the best margin per rupee but sit 8th "
-        f"and 6th by sales.", BODY))
+        + " and ".join(f"{c[0]} ({pct(c[5])})" for c in top2)
+        + " earn the best margin per rupee but sit "
+        + " and ".join(ordinal(d["cat_rank"][c[0]]) for c in top2)
+        + " by sales.", BODY))
     story.append(Paragraph("Reproduce it (2 minutes)", H2))
     story.append(Paragraph(
         "<font face='Courier' size='8'>pip install -r requirements.txt<br/>"
@@ -277,7 +323,7 @@ def build_pdf(d):
         "python3 src/run_tests.py&nbsp;&nbsp;&nbsp;&nbsp;# 16 tests — expect 16/16 passing<br/>"
         "python3 src/build_workbook.py<br/>"
         "python3 src/build_report.py<br/>"
-        "python3 src/checks.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;# 224 checks — expect all passing</font>",
+        "python3 src/checks.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;# 228 checks — expect all passing</font>",
         BODY))
     story.append(Paragraph(
         "Ravi Traders is a fictional wholesaler; the three source CSVs are "
@@ -289,8 +335,8 @@ def build_pdf(d):
     print(f"wrote {PDF}")
 
 
-def build_dq(d, tests):
-    dups, bad_qty, unknown, bad_total = defect_lines()
+def build_dq(d, tests, defects):
+    dups, bad_qty, unknown, bad_total = defects
     lines = []
     lines.append("# P25 — Data-quality report (Ravi Traders, SAMPLE)\n")
     lines.append(f"**Tests: {tests['passed']}/{tests['total']} passing.** "
@@ -302,29 +348,29 @@ def build_dq(d, tests):
     for t in tests["tests"]:
         lines.append(f"| `{t['test']}` | {t['status']} | {t['violations']} |")
     lines.append("")
-    lines.append("## Planted defects — found exactly (8 lines)\n")
+    lines.append(f"## Planted defects — found exactly ({d['rejected']} lines)\n")
     lines.append("File line numbers count from the top of the CSV file "
                  "(header is line 1). The silver layer keeps the first "
                  "occurrence of a duplicate and rejects the rest; the raw "
                  "file is never changed.\n")
-    lines.append("### Exact duplicates (2)\n")
+    lines.append(f"### Exact duplicates ({len(dups)})\n")
     for first, second, r in dups:
         lines.append(f"- File lines {first} &amp; {second} are the same line "
                      f"({r['order_id']}, {r['sale_date']}, {r['shop_id']}, "
                      f"{r['product_code']}, qty {r['qty']}, "
                      f"PKR {int(r['line_total_pkr']):,}). "
                      f"Silver keeps line {first}.")
-    lines.append("\n### qty &le; 0 (3)\n")
+    lines.append(f"\n### qty &le; 0 ({len(bad_qty)})\n")
     for i, r in bad_qty:
         lines.append(f"- Line {i} ({r['order_id']}, {r['product_code']}, "
                      f"qty {r['qty']}, PKR {int(r['line_total_pkr']):,}). "
                      "A sale cannot sell zero or a negative amount.")
-    lines.append("\n### Unknown product (2)\n")
+    lines.append(f"\n### Unknown product ({len(unknown)})\n")
     for i, r in unknown:
         lines.append(f"- Line {i} ({r['order_id']}, product "
                      f"{r['product_code']}). The code does not exist in the "
                      "product master, so no cost price exists for it.")
-    lines.append("\n### Wrong line total (1)\n")
+    lines.append(f"\n### Wrong line total ({len(bad_total)})\n")
     for i, r in bad_total:
         correct = int(r["qty"]) * int(r["unit_price_pkr"])
         lines.append(f"- Line {i} ({r['order_id']}, {r['product_code']}, "
@@ -338,7 +384,7 @@ def build_dq(d, tests):
                  f"({d['rejected']} rejected)")
     lines.append(f"- Raw sales gross (all {d['raw_lines']:,} bronze lines): "
                  f"PKR {d['raw_gross']:,}")
-    lines.append(f"- Rejected lines (8): "
+    lines.append(f"- Rejected lines ({d['rejected']}): "
                  f"PKR {d['raw_gross'] - d['gross']:,}")
     lines.append(f"- Clean sales gross (silver = gold fact_sales): "
                  f"PKR {d['gross']:,}")
@@ -346,15 +392,18 @@ def build_dq(d, tests):
                  f"— margin {d['margin']:.2f}%")
     lines.append(f"- Purchase spend (bronze = silver = gold): "
                  f"PKR {d['spend']:,}")
+    status = "all OK" if d["inv_ok"] == d["products"] else f"{d['inv_ok']} of {d['products']} OK"
     lines.append(f"- Inventory value at cost: PKR {d['inv_value']:,} "
-                 f"({d['inv_units']:,} units across 36 products, all OK)")
+                 f"({d['inv_units']:,} units across {d['products']} products, {status})")
     lines.append("\n## What the tests prove\n")
-    lines.append("- Bronze counts are exactly the planted defects (2 / 3 / 2 / 1).")
+    lines.append(f"- Bronze counts are exactly the planted defects "
+                 f"({len(dups)} / {len(bad_qty)} / {len(unknown)} / {len(bad_total)}).")
     lines.append("- Silver holds no duplicates, no qty &le; 0, no unknown "
                  "products, no wrong totals.")
     lines.append("- Gold fact_sales has one row per silver sale line, no NULL "
                  "keys, and its totals equal silver's and clean bronze's.")
-    lines.append("- dim_date covers all 184 days, Jul–Dec 2026, with no gaps.")
+    lines.append(f"- dim_date covers all {d['days']} days, "
+                 f"{d['first_day']} to {d['last_day']}, with no gaps.")
     lines.append("- Inventory is never negative and every stock value equals "
                  "stock qty x cost price.")
     DQ.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -362,6 +411,8 @@ def build_dq(d, tests):
 
 
 def page_count(path):
+    if shutil.which("pdfinfo") is None:
+        return -1
     res = subprocess.run(["pdfinfo", str(path)], capture_output=True,
                          text=True)
     for line in res.stdout.splitlines():
@@ -371,13 +422,23 @@ def page_count(path):
 
 
 def main():
+    if not DB.exists():
+        print("lakehouse.db not found — run python3 src/build_lakehouse.py first")
+        sys.exit(1)
+    if not TESTS_JSON.exists():
+        print("test_results.json not found — run python3 src/run_tests.py first")
+        sys.exit(1)
     conn = sqlite3.connect(DB)
     tests = json.loads(TESTS_JSON.read_text(encoding="utf-8"))
     d = collect(conn)
     conn.close()
-    build_pdf(d)
-    build_dq(d, tests)
+    defects = defect_lines()
+    build_pdf(d, tests, defects)
+    build_dq(d, tests, defects)
     n = page_count(PDF)
+    if n < 0:
+        print("WARNING: pdfinfo not found — cannot verify the PDF is 2 pages")
+        sys.exit(1)
     print(f"handover PDF pages: {n}")
     if n != 2:
         print("WARNING: PDF is not exactly 2 pages — adjust the layout")

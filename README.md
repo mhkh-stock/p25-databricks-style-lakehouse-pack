@@ -116,7 +116,7 @@ about the real market.
 | `src/run_tests.py` | Runs all 16 tests, prints PASS/FAIL per test + summary |
 | `src/build_workbook.py` | Builds the workbook: 6 sheets, live formulas |
 | `src/build_report.py` | Builds the 2-page handover PDF + `dq_report.md` |
-| `src/checks.py` | Verification suite — 224 checks, all passing (incl. LibreOffice recalc) |
+| `src/checks.py` | Verification suite — 228 checks, all passing (incl. LibreOffice recalc) |
 | `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1` (Python 3.12) |
 
 ## How it fits together
@@ -133,7 +133,7 @@ Client CSVs (sales, purchases, products) ──▶ bronze_* tables ──▶ sil
                                                         ▼
                      src/build_workbook.py ──▶ lakehouse_health_SAMPLE.xlsx
                      src/build_report.py   ──▶ lakehouse_handover_SAMPLE.pdf
-                        ▲ src/checks.py verifies all of it (224 checks)
+                        ▲ src/checks.py verifies all of it (228 checks)
 ```
 
 ## Headline numbers (SAMPLE — Ravi Traders, 6 months)
@@ -212,7 +212,8 @@ first.
    rejects them, but the source file keeps producing them. Whoever
    types the sales must get a product list to pick from (no free
    typing of product codes) and the sheet must compute the line
-   total itself — that alone removes 3 of the 4 defect types.
+   total itself — that alone removes the unknown-product and
+   wrong-total defect types.
 2. **Watch the Al-Haq Oil & Ghee dependency: PKR 3,951,360 — 21.37%
    of all purchase spend — goes to one supplier, and Cooking Oil &
    Ghee is both the biggest sales category (PKR 3,255,740) and the
@@ -243,7 +244,7 @@ python3 src/build_lakehouse.py  # bronze → silver → gold → data/processed/
 python3 src/run_tests.py        # 16 tests — expect 16/16 passing
 python3 src/build_workbook.py   # outputs/lakehouse_health_SAMPLE.xlsx
 python3 src/build_report.py     # outputs/lakehouse_handover_SAMPLE.pdf (2 pages) + dq_report.md
-python3 src/checks.py           # 224 checks — expect all passing
+python3 src/checks.py           # 228 checks — expect all passing
 ```
 
 On a real client file, replace the three CSVs in `data/raw/` with the

@@ -43,6 +43,9 @@ def q(conn, sql):
 
 
 def main():
+    if not DB.exists():
+        print("FAIL  lakehouse.db not found — run python3 src/build_lakehouse.py first")
+        sys.exit(1)
     conn = sqlite3.connect(DB)
 
     # ---------- 1. files present ----------
@@ -315,17 +318,64 @@ def main():
     check("inventory TOTAL row is SUM formulas",
           str(wb["Inventory value"].cell(row=38, column=7).value).startswith("=SUM("))
 
+    def total_label_row(sheet):
+        for r in range(2, sheet.max_row + 1):
+            if sheet.cell(row=r, column=1).value == "TOTAL":
+                return r
+        return None
+
+    cat_total = total_label_row(cat_ws)
+    sup_ws = wb["Supplier spend"]
+    sup_total = total_label_row(sup_ws)
+    inv_total = total_label_row(wb["Inventory value"])
+    check("Health money formulas point at the detail TOTAL rows",
+          f"='Sales by category'!D{cat_total}" in formulas
+          and f"='Sales by category'!E{cat_total}" in formulas
+          and f"='Supplier spend'!E{sup_total}" in formulas
+          and f"='Inventory value'!G{inv_total}" in formulas,
+          "; ".join(formulas))
+    check("every supplier share formula divides by the supplier TOTAL row",
+          all(sup_ws.cell(row=r, column=6).value == f"=E{r}/$E${sup_total}"
+              for r in range(2, sup_total)))
+    check("every category margin formula is profit / gross for its own row",
+          all(cat_ws.cell(row=r, column=6).value == f"=E{r}/D{r}"
+              for r in range(2, cat_total)))
+
     # LibreOffice headless recalc, then compare cached values to the database
     if RECALC_DIR.exists():
         shutil.rmtree(RECALC_DIR)
     RECALC_DIR.mkdir(parents=True)
-    res = subprocess.run(
-        ["soffice", "--headless", "--calc", "--convert-to", "xlsx",
-         "--outdir", str(RECALC_DIR), str(WB)],
-        capture_output=True, text=True, timeout=120)
-    recalc_file = RECALC_DIR / WB.name
-    check("LibreOffice recalculated the workbook", res.returncode == 0 and recalc_file.exists())
-    if recalc_file.exists():
+    recalc_names = [
+        "recalculated workbook has zero error values",
+        "recalc: Health sales gross = fact gross",
+        "recalc: Health gross profit = fact profit",
+        "recalc: Health purchase spend = fact spend",
+        "recalc: Health inventory value = mart inventory value",
+        "recalc: test pass rate = 100%",
+        "recalc: category TOTAL gross = fact gross",
+        "recalc: month TOTAL gross = fact gross",
+        "recalc: inventory TOTAL value = mart inventory value",
+        "recalc: supplier TOTAL spend = fact spend",
+        "recalc: supplier share total = 100%",
+    ]
+    if shutil.which("soffice") is None:
+        check("LibreOffice recalculated the workbook", False,
+              "soffice not found — install LibreOffice to verify formulas")
+        for name in recalc_names:
+            check(name, False, "LibreOffice not found")
+        recalc_file = None
+    else:
+        res = subprocess.run(
+            ["soffice", "--headless", "--calc", "--convert-to", "xlsx",
+             "--outdir", str(RECALC_DIR), str(WB)],
+            capture_output=True, text=True, timeout=120)
+        recalc_file = RECALC_DIR / WB.name
+        check("LibreOffice recalculated the workbook",
+              res.returncode == 0 and recalc_file.exists())
+    if recalc_file is not None and not recalc_file.exists():
+        for name in recalc_names:
+            check(name, False, "LibreOffice recalc produced no file")
+    if recalc_file is not None and recalc_file.exists():
         rwb = load_workbook(recalc_file, data_only=True)
         errors = []
         for sh in rwb.sheetnames:
@@ -364,13 +414,15 @@ def main():
     shutil.rmtree(RECALC_DIR, ignore_errors=True)
 
     # ---------- 17. handover PDF is exactly 2 pages ----------
-    res = subprocess.run(["pdfinfo", str(PDF)], capture_output=True, text=True)
     pages = None
-    for line in res.stdout.splitlines():
+    res = subprocess.run(["pdfinfo", str(PDF)], capture_output=True, text=True) \
+        if shutil.which("pdfinfo") else None
+    for line in (res.stdout.splitlines() if res else []):
         if line.startswith("Pages:"):
             pages = int(line.split(":")[1].strip())
     check("handover PDF exists", PDF.exists())
-    check("handover PDF is exactly 2 pages", pages == 2, f"{pages} pages")
+    check("handover PDF is exactly 2 pages", pages == 2,
+          f"{pages} pages" if pages is not None else "pdfinfo not found")
 
     # ---------- 18. .gitignore keeps the .db out of the repo ----------
     gi = (ROOT / ".gitignore").read_text(encoding="utf-8")
@@ -414,10 +466,19 @@ def main():
           all(s in mapping for s in ["bronze", "silver", "gold"]))
     # The count claim in the docs must stay exact: this check itself is
     # the last one, so len(CHECKS) + 1 is the final total it verifies.
+    report_src = (ROOT / "src/build_report.py").read_text(encoding="utf-8")
+    workbook_src = (ROOT / "src/build_workbook.py").read_text(encoding="utf-8")
+    sample_literals = ["Dry" + " Fruits", "PRD-" + "997", "second " + "oil",
+                       "8 of " + "520", "512" + " clean"]
+    check("report/workbook builders hardcode no sample names or counts",
+          not any(s in report_src or s in workbook_src for s in sample_literals),
+          ", ".join(s for s in sample_literals
+                    if s in report_src or s in workbook_src))
     total_now = len(CHECKS) + 1
-    check(f"README and PACKAGE-NOTE state the exact check total ({total_now} checks)",
+    check(f"README, PACKAGE-NOTE and PDF state the exact check total ({total_now} checks)",
           f"{total_now} checks" in readme
-          and f"{total_now} automated checks" in pkg)
+          and f"{total_now} automated checks" in pkg
+          and f"{total_now} checks" in report_src)
 
     # ---------- summary ----------
     passed = sum(1 for _, ok, _ in CHECKS if ok)

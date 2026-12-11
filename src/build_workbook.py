@@ -5,16 +5,17 @@ used, so no post-2007 functions — LibreOffice recalculates them cleanly):
   Health              — row counts per table, DQ test pass rate, money totals
                         (each money total is a formula pointing at the
                         TOTAL cell of its detail sheet)
-  Sales by category   — 8 categories, TOTAL row = SUM formulas, margin % = formula
-  Sales by month      — 6 months, TOTAL row = SUM formulas
-  Inventory value     — 36 products, TOTAL row = SUM formulas
-  Supplier spend      — 7 suppliers, TOTAL row = SUM formulas, share % = formula
+  Sales by category   — one row per category, TOTAL row = SUM formulas, margin % = formula
+  Sales by month      — one row per month, TOTAL row = SUM formulas
+  Inventory value     — one row per product, TOTAL row = SUM formulas
+  Supplier spend      — one row per supplier, TOTAL row = SUM formulas, share % = formula
   Method              — definitions, so a reader can check every number
 
 Usage:  python3 src/build_workbook.py
 """
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -55,6 +56,12 @@ def money(cell):
 
 
 def main():
+    if not DB.exists():
+        print("lakehouse.db not found — run python3 src/build_lakehouse.py first")
+        sys.exit(1)
+    if not TESTS_JSON.exists():
+        print("test_results.json not found — run python3 src/run_tests.py first")
+        sys.exit(1)
     conn = sqlite3.connect(DB)
     tests = json.loads(TESTS_JSON.read_text(encoding="utf-8"))
     wb = Workbook()
@@ -110,11 +117,18 @@ def main():
     r += 2
     ws.cell(row=r, column=1, value="Money totals (live formulas)").font = TOTAL_FONT
     r += 1
+    def total_row_of(table):
+        # Detail sheets: header row 1, data from row 2, TOTAL after the data.
+        return 2 + conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    cat_total = total_row_of("mart_sales_by_category")
+    sup_total = total_row_of("mart_supplier_spend")
+    inv_total = total_row_of("mart_inventory")
     money_rows = [
-        ("Sales gross, clean (PKR)", "='Sales by category'!D10"),
-        ("Gross profit, clean (PKR)", "='Sales by category'!E10"),
-        ("Purchase spend (PKR)", "='Supplier spend'!E9"),
-        ("Inventory value at cost (PKR)", "='Inventory value'!G38"),
+        ("Sales gross, clean (PKR)", f"='Sales by category'!D{cat_total}"),
+        ("Gross profit, clean (PKR)", f"='Sales by category'!E{cat_total}"),
+        ("Purchase spend (PKR)", f"='Supplier spend'!E{sup_total}"),
+        ("Inventory value at cost (PKR)", f"='Inventory value'!G{inv_total}"),
     ]
     for label, formula in money_rows:
         ws.cell(row=r, column=1, value=label).font = TOTAL_FONT
@@ -200,7 +214,7 @@ def main():
         ws.append(list(row))
     for r in range(2, 2 + len(rows)):
         money(ws.cell(row=r, column=5))
-        c = ws.cell(row=r, column=6, value=f"=E{r}/$E$9")
+        c = ws.cell(row=r, column=6, value=f"=E{r}/$E${2 + len(rows)}")
         c.number_format = PCT
     total = 2 + len(rows)  # row 9
     total_row(ws, total, 6, [2, 3, 4, 5])
@@ -216,22 +230,41 @@ def main():
     ws["A1"] = "Method — how every number is made"
     ws["A1"].font = TITLE_FONT
     ws["A1"].fill = TITLE_FILL
+    clean_lines = conn.execute("SELECT COUNT(*) FROM silver_sales").fetchone()[0]
+    raw_lines = conn.execute("SELECT COUNT(*) FROM bronze_sales").fetchone()[0]
+    dup_extra = raw_lines - conn.execute(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT order_id, sale_date, shop_id, "
+        "product_code, qty, unit_price_pkr, line_total_pkr FROM bronze_sales)"
+    ).fetchone()[0]
+    bad_qty = conn.execute(
+        "SELECT COUNT(*) FROM bronze_sales WHERE qty <= 0").fetchone()[0]
+    unknown_codes = [r[0] for r in conn.execute(
+        "SELECT DISTINCT product_code FROM bronze_sales WHERE product_code "
+        "NOT IN (SELECT product_code FROM bronze_products) ORDER BY 1")]
+    unknown = conn.execute(
+        "SELECT COUNT(*) FROM bronze_sales WHERE product_code "
+        "NOT IN (SELECT product_code FROM bronze_products)").fetchone()[0]
+    bad_total = conn.execute(
+        "SELECT COUNT(*) FROM bronze_sales "
+        "WHERE line_total_pkr <> qty * unit_price_pkr").fetchone()[0]
     notes = [
         "SAMPLE data: Ravi Traders is a fictional wholesale distributor in Lahore.",
         "The 3 source CSVs are demo data (Jul–Dec 2026), clearly labelled SAMPLE.",
         "Medallion layers: bronze = CSVs as received; silver = cleaned; gold = star schema + marts.",
         "This is Databricks-STYLE: the same bronze -> silver -> gold pattern, runnable here on SQLite.",
         "There is no Databricks workspace, no .dbx file and no Delta Lake file in this repo.",
-        "Sales gross = SUM of line_total_pkr over the 512 clean sale lines.",
+        f"Sales gross = SUM of line_total_pkr over the {clean_lines} clean sale lines.",
         "Gross profit = line_total - qty x cost price (standard cost from the product master).",
         "Margin % = gross profit / gross sales.",
-        "8 raw sale lines were rejected in silver: 2 duplicates, 3 qty <= 0,",
-        "2 unknown products (PRD-997, PRD-998), 1 wrong line total. See outputs/dq_report.md.",
+        f"{raw_lines - clean_lines} raw sale lines were rejected in silver: "
+        f"{dup_extra} duplicates, {bad_qty} qty <= 0,",
+        f"{unknown} unknown products ({', '.join(unknown_codes)}), "
+        f"{bad_total} wrong line total. See outputs/dq_report.md.",
         "Inventory value = stock qty x cost price. Stock = purchased qty - sold qty.",
         "Stock status: LOW when stock is under 10% of what was bought; OUT at zero or less.",
         "Supplier share % = supplier spend / total purchase spend.",
         "Rebuild the lakehouse any time with: python3 src/build_lakehouse.py",
-        "Re-run the tests with: python3 src/run_tests.py (16 tests, all must pass).",
+        f"Re-run the tests with: python3 src/run_tests.py ({tests['total']} tests, all must pass).",
         "Verify everything with: python3 src/checks.py",
     ]
     for i, line in enumerate(notes, start=3):

@@ -62,5 +62,5 @@ File line numbers count from the top of the CSV file (header is line 1). The sil
 - Bronze counts are exactly the planted defects (2 / 3 / 2 / 1).
 - Silver holds no duplicates, no qty &le; 0, no unknown products, no wrong totals.
 - Gold fact_sales has one row per silver sale line, no NULL keys, and its totals equal silver's and clean bronze's.
-- dim_date covers all 184 days, Jul–Dec 2026, with no gaps.
+- dim_date covers all 184 days, 2026-07-01 to 2026-12-31, with no gaps.
 - Inventory is never negative and every stock value equals stock qty x cost price.
